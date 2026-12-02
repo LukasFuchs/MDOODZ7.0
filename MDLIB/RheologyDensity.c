@@ -2488,68 +2488,75 @@ void ComputeMeanQuantitesForTimeSeries( grid *mesh ) {
 
 void ComputeNusseltNumber(grid *mesh) {
 
-  // Boundary heat fluxes and Nusselt numbers from the half-cell temperature gradient between the
-  // boundary centroid row and the Dirichlet boundary value (uniform grid).
-  //   q_top    = k (T_cell - T_bc)/(dz/2) at the top    (positive = heat leaving through the top)
-  //   q_bottom = k (T_bc - T_cell)/(dz/2) at the bottom (positive = heat entering through the bottom)
+  // Boundary heat fluxes and Nusselt numbers from the temperature gradient at the boundary, second-order
+  // one-sided stencil through the Dirichlet boundary value Tb and the first two centroid rows (at dz/2 and
+  // 3dz/2), as in ThermalConvection.jl (ConvectionSFD):
+  //   dT/dn = (9 (T1 - Tb) - (T2 - Tb)) / (3 dz)        (first order with only one centroid row)
+  //   q_top    = k dT/dn at the top    (positive = heat leaving through the top)
+  //   q_bottom = k dT/dn at the bottom (positive = heat entering through the bottom)
   // q_top / q_bottom are computed wherever that boundary has Dirichlet nodes (scaled units; LogTimeSeries
-  // converts to W/m^2). Nu_top / Nu_bottom need a temperature contrast and are only computed when both
-  // boundaries are Dirichlet (e.g. bottom-heated); otherwise they are set to 0.
+  // converts to W/m^2). Nu_top / Nu_bottom = H/DeltaT * mean(dT/dn) need a temperature contrast and are only
+  // computed when both boundaries are Dirichlet (e.g. bottom-heated); otherwise they are set to 0.
   // For internally heated models (zero-flux bottom) use q_top: nondimensional q* = q_top H/(k DeltaT).
+  // Uniform grid assumed.
 
   const int Ncx  = mesh->Nx - 1;
   const int Ncz  = mesh->Nz - 1;
   const int NTX  = Ncx + 2;
   const int Nxvz = mesh->Nx + 1;
+  const double dz = mesh->dz;
 
-  double Ttop_cell_sum = 0.0;
-  double Ttop_bc_sum   = 0.0;
-  double Tbot_cell_sum = 0.0;
-  double Tbot_bc_sum   = 0.0;
-  double qtop_sum      = 0.0;
-  double qbot_sum      = 0.0;
+  double gtop_sum    = 0.0;      // sum of boundary gradients
+  double gbot_sum    = 0.0;
+  double Ttop_bc_sum = 0.0;
+  double Tbot_bc_sum = 0.0;
+  double qtop_sum    = 0.0;
+  double qbot_sum    = 0.0;
 
   int Ntop = 0;
   int Nbot = 0;
 
 #pragma omp parallel for \
   shared(mesh) \
-  firstprivate(Ncx, Ncz, NTX, Nxvz) \
-  reduction(+:Ttop_cell_sum, Ttop_bc_sum, \
-              Tbot_cell_sum, Tbot_bc_sum, \
-              qtop_sum, qbot_sum, \
-              Ntop, Nbot)
+  firstprivate(Ncx, Ncz, NTX, Nxvz, dz) \
+  reduction(+:gtop_sum, gbot_sum, Ttop_bc_sum, Tbot_bc_sum, qtop_sum, qbot_sum, Ntop, Nbot)
   for (int k = 0; k < Ncx; k++) {
 
-    // Bottom centroid and corresponding boundary ghost node
+    // Bottom: first and second centroid rows and the boundary ghost node
     const int cbot   = k;
-    const int c1bot  = (k + 1) + NTX;
-    const int ibotBC = c1bot - NTX;
+    const int cbot2  = k + Ncx;
+    const int ibotBC = k + 1;                 // (k+1) + 0*NTX
     const int kzbot  = k + 1;                 // Vz-grid face below the bottom centroid row
 
     if (mesh->BCp.type[cbot] != 30 &&
         mesh->BCp.type[cbot] != 31 &&
         mesh->BCT_exp.type[ibotBC] == 1) {
 
-      Tbot_cell_sum += mesh->T[cbot];
-      Tbot_bc_sum   += mesh->BCT_exp.val[ibotBC];
-      qbot_sum      += mesh->kz[kzbot]*(mesh->BCT_exp.val[ibotBC] - mesh->T[cbot])/(0.5*mesh->dz);
+      const double Tb = mesh->BCT_exp.val[ibotBC];
+      const double g  = (Ncz > 1) ? (9.0*(Tb - mesh->T[cbot]) - (Tb - mesh->T[cbot2]))/(3.0*dz)
+                                  : (Tb - mesh->T[cbot])/(0.5*dz);
+      gbot_sum    += g;
+      Tbot_bc_sum += Tb;
+      qbot_sum    += mesh->kz[kzbot]*g;
       Nbot++;
     }
 
-    // Top centroid and corresponding boundary ghost node
+    // Top: first and second centroid rows and the boundary ghost node
     const int ctop   = k + (Ncz - 1)*Ncx;
-    const int c1top  = (k + 1) + Ncz*NTX;
-    const int itopBC = c1top + NTX;
+    const int ctop2  = k + (Ncz - 2)*Ncx;
+    const int itopBC = (k + 1) + (Ncz + 1)*NTX;
     const int kztop  = k + 1 + Ncz*Nxvz;      // Vz-grid face above the top centroid row
 
     if (mesh->BCp.type[ctop] != 30 &&
         mesh->BCp.type[ctop] != 31 &&
         mesh->BCT_exp.type[itopBC] == 1) {
 
-      Ttop_cell_sum += mesh->T[ctop];
-      Ttop_bc_sum   += mesh->BCT_exp.val[itopBC];
-      qtop_sum      += mesh->kz[kztop]*(mesh->T[ctop] - mesh->BCT_exp.val[itopBC])/(0.5*mesh->dz);
+      const double Tb = mesh->BCT_exp.val[itopBC];
+      const double g  = (Ncz > 1) ? (9.0*(mesh->T[ctop] - Tb) - (mesh->T[ctop2] - Tb))/(3.0*dz)
+                                  : (mesh->T[ctop] - Tb)/(0.5*dz);
+      gtop_sum    += g;
+      Ttop_bc_sum += Tb;
+      qtop_sum    += mesh->kz[kztop]*g;
       Ntop++;
     }
   }
@@ -2561,22 +2568,11 @@ void ComputeNusseltNumber(grid *mesh) {
 
   if (Ntop == 0 || Nbot == 0) return;
 
-  const double Ttop_cell = Ttop_cell_sum/Ntop;
-  const double Ttop      = Ttop_bc_sum/Ntop;
-
-  const double Tbot_cell = Tbot_cell_sum/Nbot;
-  const double Tbot      = Tbot_bc_sum/Nbot;
-
-  const double deltaT = Tbot - Ttop;
-  const double H      = Ncz*mesh->dz;
+  const double deltaT = Tbot_bc_sum/Nbot - Ttop_bc_sum/Ntop;
+  const double H      = Ncz*dz;
 
   if (deltaT == 0.0) return;
 
-  mesh->Nu_top =
-      2.0*H/(mesh->dz*deltaT) *
-      (Ttop_cell - Ttop);
-
-  mesh->Nu_bottom =
-      2.0*H/(mesh->dz*deltaT) *
-      (Tbot - Tbot_cell);
+  mesh->Nu_top    = H/deltaT * gtop_sum/Ntop;
+  mesh->Nu_bottom = H/deltaT * gbot_sum/Nbot;
 }
