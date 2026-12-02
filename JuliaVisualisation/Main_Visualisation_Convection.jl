@@ -49,6 +49,7 @@ const settings = (
     compare = Tuple{String,String}[
         # ("StagFDTools 768x96", "/home/fuchs/projects/ThermalConvection.jl/output/IH_ref_Ra1e5_Q10_sy4e3_768x96/timeseries.dat"),
     ],
+    t_range     = nothing,           # time-series x range in t*, e.g. (0.0, 0.002); nothing: all
     px_per_unit = 2,
 )
 const yr = 365.25*24*3600
@@ -180,7 +181,7 @@ function main(args)
         wid = 1800
         fig = Figure(size = (wid, np * round(Int, wid / asp * 0.9) + 120), fontsize = 18)
         Label(fig[0, 1:2], @sprintf("%s   step %d   t* = %.5f  (%.1f Myr)   M = %.3f   q* = %.2f",
-              basename(normpath(dir)), s, ts_, ts_ * Myr, M[s+1], q_top[s+1]), fontsize = 20)
+              basename(normpath(dir)), s, ts_, ts_ * Myr, M[s+1], q_top[s+1]), fontsize = 20, tellwidth = false)
         for (i, (F, lab, cmap, cr)) in enumerate(panels)
             ax = Axis(fig[i, 1], aspect = DataAspect(), ylabel = "z [km]",
                       xlabel = i == np ? "x [km]" : "", xticklabelsvisible = i == np)
@@ -211,27 +212,32 @@ function main(args)
     @info "wrote $(joinpath(out, "timeseries.dat")) ($nstep steps)"
 
     # --- time-series plot -----------------------------------------------------
-    fig = Figure(size = (1400, 1100), fontsize = 18)
-    axq = Axis(fig[1, 1], ylabel = "q*_top")
-    axv = Axis(fig[2, 1], ylabel = "Vrms*", yscale = log10)
-    axm = Axis(fig[3, 1], ylabel = "M", yscale = log10)
-    axt = Axis(fig[4, 1], ylabel = "<T>*", xlabel = @sprintf("t*   (t* = 1 ↔ %.0f Myr)", Myr))
-    linkxaxes!(axq, axv, axm, axt)
+    # fixed axis sizes (resize_to_layout!), so the panels always span the full width
+    fig = Figure(fontsize = 18)
+    ax  = [Axis(fig[i, 1], width = 1300, height = 210, ylabel = l, yscale = sc,
+                xticklabelsvisible = i == 4, xlabel = i == 4 ? @sprintf("t*   (t* = 1 ↔ %.1f Gyr)", Myr/1e3) : "")
+           for (i, (l, sc)) in enumerate([("q*_top", identity), ("Vrms*", log10), ("M", log10), ("<T>*", identity)])]
+    linkxaxes!(ax...)
+    i1  = 2                                       # skip step 0 (no flow yet)
     pos(x) = max.(x, 1e-6)
-    lines!(axq, t, q_top, label = "MDOODZ"); hlines!(axq, [S.Q], color = :gray, linestyle = :dash)
-    lines!(axv, t, pos(Vrms))
-    lines!(axm, t, pos(M)); hlines!(axm, [0.1], color = :gray, linestyle = :dash)
-    lines!(axt, t, Tm)
+    lines!(ax[1], t[i1:end], q_top[i1:end], label = "MDOODZ")
+    lines!(ax[2], t[i1:end], pos(Vrms[i1:end]))
+    lines!(ax[3], t[i1:end], pos(M[i1:end]))
+    lines!(ax[4], t[i1:end], Tm[i1:end])
+    hlines!(ax[1], [S.Q], color = :gray, linestyle = :dash)
+    hlines!(ax[3], [0.1], color = :gray, linestyle = :dash)
     for (lab, file) in S.compare
         isfile(file) || (@warn "comparison file not found: $file"; continue)
         d = readdlm(file, comments = true)
-        lines!(axq, d[:, 2], d[:, 4], label = lab)
-        lines!(axv, d[:, 2], pos(d[:, 6]))
-        lines!(axm, d[:, 2], pos(d[:, 8]))
-        lines!(axt, d[:, 2], d[:, 10])
+        lines!(ax[1], d[2:end, 2], d[2:end, 4], label = lab)
+        lines!(ax[2], d[2:end, 2], pos(d[2:end, 6]))
+        lines!(ax[3], d[2:end, 2], pos(d[2:end, 8]))
+        lines!(ax[4], d[2:end, 2], d[2:end, 10])
     end
-    axislegend(axq, position = :rt)
-    Label(fig[0, 1], basename(normpath(dir)), fontsize = 20)
+    S.t_range === nothing || xlims!(ax[4], S.t_range...)
+    axislegend(ax[1], position = :rt)
+    Label(fig[0, 1], basename(normpath(dir)), fontsize = 20, tellwidth = false)
+    resize_to_layout!(fig)
     save(joinpath(out, "TimeSeries.png"), fig, px_per_unit = S.px_per_unit)
     @info "wrote $(joinpath(out, "TimeSeries.png"))"
 end
