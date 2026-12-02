@@ -11,6 +11,9 @@
 #   t* = t κ/D²,  q* = q D/(k ΔT),  V* = V D/κ,  T* = (T - T_s)/ΔT,
 #   η* = η/η0,    ε̇* = ε̇ D²/κ;  D = model height (from the file).
 #
+# Diagnostics as in ThermalConvection.jl (ConvectionSFD.jl): q_top from MDOODZ's second-order
+# boundary stencil, plateness with the same interpolation, M = Vrms_surf/Vrms.
+#
 # Output (in RUN_DIR/_conv/):
 #   timeseries.dat   same columns as ThermalConvection.jl's timeseries.dat:
 #                    step time dt q_top q_bot Vrms Vrms_surf mobility plateness
@@ -84,14 +87,19 @@ function solver_counts(logfile)
     return its, fac
 end
 
-# plateness P = 1 - f80: f80 = smallest fraction of the surface that carries 80 %
-# of the surface deformation |dVx/dx| (Tackley 2000; Fuchs & Becker 2019)
-function plateness(vx_surf)
-    e = sort(abs.(diff(vx_surf)), rev = true)
-    s = sum(e)
-    s == 0 && return NaN
-    n80 = findfirst(>=(0.8), cumsum(e) ./ s)
-    return 1.0 - n80 / length(e)
+# plateness P = 1 - f80: f80 = fraction of the surface that carries 80 % of the surface
+# deformation |dVx/dx| (Tackley 2000; Fuchs & Becker 2019), linear interpolation inside
+# the last cell; same definition as plateness() in ThermalConvection.jl (ConvectionSFD.jl)
+function plateness(vx_surf; frac = 0.8)
+    e   = sort(abs.(diff(vx_surf)), rev = true)      # uniform dx: |dVx| ∝ |dVx/dx|
+    tot = sum(e)
+    tot > 0 || return NaN
+    c   = cumsum(e)
+    k   = findfirst(>=(frac * tot), c)
+    k === nothing && return NaN
+    prev = k == 1 ? 0.0 : c[k-1]
+    f80 = (k - 1 + (frac * tot - prev) / e[k]) / length(e)
+    return 1.0 - f80
 end
 
 function read_snapshot(file, g)
