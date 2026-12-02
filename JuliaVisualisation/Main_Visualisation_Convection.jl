@@ -1,0 +1,239 @@
+# ============================================================================ #
+# Visualisation of MDOODZ thermal-convection runs (e.g. ThermalConvection2D_Ref)
+#
+#   julia --project=JuliaVisualisation JuliaVisualisation/Main_Visualisation_Convection.jl [RUN_DIR] [FIRST LAST STEP]
+#
+# RUN_DIR      folder with Output*.gzip.h5 (and the screen log <SET>.log, optional);
+#              default: settings below
+# FIRST LAST STEP  output steps for the snapshots (default: all Output files)
+#
+# Everything is nondimensional (as CitcomCU / ThermalConvection.jl):
+#   t* = t κ/D²,  q* = q D/(k ΔT),  V* = V D/κ,  T* = (T - T_s)/ΔT,
+#   η* = η/η0,    ε̇* = ε̇ D²/κ;  D = model height (from the file).
+#
+# Output (in RUN_DIR/_conv/):
+#   timeseries.dat   same columns as ThermalConvection.jl's timeseries.dat:
+#                    step time dt q_top q_bot Vrms Vrms_surf mobility plateness
+#                    T_mean eta_min eta_max stokes_it n_fact
+#                    - every time step from TimeSeries of the last Output file
+#                    - plateness, eta_min, eta_max only at output steps (NaN otherwise)
+#                    - stokes_it = linear Stokes solves, n_fact = Cholesky
+#                      factorisations per step, from <SET>.log (NaN without log)
+#   TimeSeries.png   q*, Vrms*, M, <T>* vs t* (+ optional comparison runs)
+#   Snapshot_<step>.png  T*, log10 η*, log10 ε̇II* (+ optional log10 ε̇pl*)
+# ============================================================================ #
+import Pkg
+Pkg.activate(normpath(joinpath(@__DIR__, ".")))
+using HDF5, Printf, Statistics, DelimitedFiles
+using CairoMakie
+
+# ------------------------------- settings ----------------------------------- #
+const settings = (
+    run_dir   = "/home/fuchs/MDOODZ_runs/T6",
+    set_name  = "ThermalConvection2D_Ref",   # log file <set_name>.log in run_dir
+    # physical parameters of the setup (must match the .txt)
+    ΔT   = 1300.0,        # K
+    T_s  = 273.15,        # K, surface temperature
+    κ    = 1.0e-6,        # m²/s
+    k    = 4.125,         # W/m/K
+    η0   = 1.01583e23,    # Pa s, viscosity at T* = 1
+    ρ    = 3300.0, g = 9.81, α = 1.0e-5,     # only for Ra in the header
+    Q    = 10.0,          # nondim. internal heating (header only)
+    rheology = "plastic", # header only
+    # snapshots
+    plot_snapshots = true,
+    plot_plastic   = false,          # 4th panel: plastic strain rate
+    T_levels       = 0.1:0.1:2.0,    # isotherms in T*
+    Myr_per_tstar  = nothing,        # nothing: computed from D and κ
+    # comparison runs for the time-series plot: (label, path to timeseries.dat)
+    compare = Tuple{String,String}[
+        # ("StagFDTools 768x96", "/home/fuchs/projects/ThermalConvection.jl/output/IH_ref_Ra1e5_Q10_sy4e3_768x96/timeseries.dat"),
+    ],
+    px_per_unit = 2,
+)
+const yr = 365.25*24*3600
+
+# ------------------------------- helpers ------------------------------------ #
+outfiles(dir) = sort(filter(f -> occursin(r"^Output\d{5}\.gzip\.h5$", f), readdir(dir)))
+stepof(f)     = parse(Int, f[7:11])
+
+function read_grid(file)
+    h5open(file, "r") do h
+        p  = read(h, "Model/Params")
+        (t = p[1], Lx = p[2], Lz = p[3], nvx = Int(p[4]), nvz = Int(p[5]), dt = p[8],
+         xc = Float64.(read(h, "Model/xc_coord")), zc = Float64.(read(h, "Model/zc_coord")),
+         xv = Float64.(read(h, "Model/xg_coord")), zv = Float64.(read(h, "Model/zg_coord")))
+    end
+end
+
+# iterations per step from the screen log: linear solves and factorisations
+function solver_counts(logfile)
+    its, fac = Dict{Int,Int}(), Dict{Int,Int}()
+    isfile(logfile) || return its, fac
+    step = 0
+    for l in eachline(logfile)
+        m = match(r"Time step (\d+) ", l)
+        if m !== nothing
+            step = parse(Int, m[1]); its[step] = 0; fac[step] = 0; continue
+        end
+        step == 0 && continue
+        occursin("direct Stokes solver =", l) && (its[step] += 1)
+        occursin("Cholesky factors of", l)    && (fac[step] += 1)
+    end
+    return its, fac
+end
+
+# plateness P = 1 - f80: f80 = smallest fraction of the surface that carries 80 %
+# of the surface deformation |dVx/dx| (Tackley 2000; Fuchs & Becker 2019)
+function plateness(vx_surf)
+    e = sort(abs.(diff(vx_surf)), rev = true)
+    s = sum(e)
+    s == 0 && return NaN
+    n80 = findfirst(>=(0.8), cumsum(e) ./ s)
+    return 1.0 - n80 / length(e)
+end
+
+function read_snapshot(file, g)
+    ncx, ncz = g.nvx - 1, g.nvz - 1
+    h5open(file, "r") do h
+        T   = reshape(Float64.(read(h, "Centers/T")),      ncx, ncz)
+        η   = reshape(Float64.(read(h, "Centers/eta_n")),  ncx, ncz)
+        exx = reshape(Float64.(read(h, "Centers/exxd")),   ncx, ncz)
+        ezz = reshape(Float64.(read(h, "Centers/ezzd")),   ncx, ncz)
+        exz = reshape(Float64.(read(h, "Vertices/exz")),   g.nvx, g.nvz)
+        Vx  = reshape(Float64.(read(h, "VxNodes/Vx")),     ncx + 1, ncz + 2)
+        epl = settings.plot_plastic ? reshape(Float64.(read(h, "Centers/eII_pl")), ncx, ncz) : nothing
+        eyy = .-(exx .+ ezz)
+        exz2 = 0.25 .* (exz[1:end-1,1:end-1].^2 .+ exz[2:end,1:end-1].^2 .+ exz[1:end-1,2:end].^2 .+ exz[2:end,2:end].^2)
+        eII = sqrt.(0.5 .* (exx.^2 .+ eyy.^2 .+ ezz.^2) .+ exz2)
+        (T = T, η = η, eII = eII, epl = epl, vx_surf = Vx[:, ncz + 1])   # top row inside the domain
+    end
+end
+
+# ------------------------------- main --------------------------------------- #
+function main(args)
+    S   = settings
+    dir = length(args) >= 1 ? args[1] : S.run_dir
+    files = outfiles(dir)
+    isempty(files) && error("no Output*.gzip.h5 in $dir")
+    steps = stepof.(files)
+    if length(args) >= 4
+        a, b, c = parse.(Int, args[2:4])
+        sel = filter(s -> s >= a && s <= b && (s - a) % c == 0, steps)
+    else
+        sel = steps
+    end
+    out = joinpath(dir, "_conv"); mkpath(out)
+
+    g    = read_grid(joinpath(dir, files[end]))
+    D    = g.Lz
+    tsc  = D^2 / S.κ                      # time scale [s]
+    Vsc  = S.κ / D                        # velocity scale [m/s]
+    qsc  = S.k * S.ΔT / D                 # heat-flux scale [W/m²]
+    Esc  = S.κ / D^2                      # strain-rate scale [1/s]
+    Myr  = S.Myr_per_tstar === nothing ? tsc / (1e6 * yr) : S.Myr_per_tstar
+    Ra   = S.ρ * S.g * S.α * S.ΔT * D^3 / (S.κ * S.η0)
+    @printf("D = %.1f km, t* = 1 <-> %.1f Myr, Ra = %.4g, grid %dx%d\n", D/1e3, Myr, Ra, g.nvx-1, g.nvz-1)
+
+    # --- time series: whole history from the last output file ---------------
+    lastfile = joinpath(dir, files[end])
+    ts = h5open(lastfile, "r") do h
+        Dict(k => Float64.(read(h, "TimeSeries/$k")) for k in
+             ("Time_time", "q_top_time", "q_bottom_time", "Vrms_time", "Vrms_surf_time", "T_mean_time"))
+    end
+    nstep = steps[end] + 1                       # entries 0 ... last output step
+    t     = ts["Time_time"][1:nstep] ./ tsc
+    q_top = ts["q_top_time"][1:nstep] ./ qsc
+    q_bot = ts["q_bottom_time"][1:nstep] ./ qsc
+    Vrms  = ts["Vrms_time"][1:nstep] ./ Vsc
+    Vsurf = ts["Vrms_surf_time"][1:nstep] ./ Vsc
+    M     = [v > 0 ? s / v : 0.0 for (s, v) in zip(Vsurf, Vrms)]
+    Tm    = (ts["T_mean_time"][1:nstep] .- S.T_s) ./ S.ΔT
+    dt    = [0.0; diff(t)]
+
+    its, fac = solver_counts(joinpath(dir, S.set_name * ".log"))
+    isempty(its) && @warn "no $(S.set_name).log in $dir: stokes_it/n_fact = NaN"
+
+    # --- snapshots (also give plateness and η range at output steps) --------
+    Pl  = fill(NaN, nstep); ηmin = fill(NaN, nstep); ηmax = fill(NaN, nstep)
+    for (f, s) in zip(files, steps)
+        plot_it = S.plot_snapshots && (s in sel)   # η range and plateness: every output step
+        file = joinpath(dir, f)
+        gs   = read_grid(file)
+        sn   = read_snapshot(file, gs)
+        Pl[s+1]   = plateness(sn.vx_surf)
+        ηmin[s+1] = minimum(sn.η) / S.η0
+        ηmax[s+1] = maximum(sn.η) / S.η0
+        plot_it || continue
+
+        ts_ = gs.t / tsc
+        xk, zk = gs.xc ./ 1e3, gs.zc ./ 1e3
+        Tn = (sn.T .- S.T_s) ./ S.ΔT
+        panels = Any[(Tn, "T*", :lajolla, (0.0, max(1.0, maximum(Tn)))),
+                     (log10.(sn.η ./ S.η0), "log10 η/η0", :turbo, nothing),
+                     (log10.(max.(sn.eII ./ Esc, 1e-3)), "log10 ε̇II*", :viridis, nothing)]
+        if S.plot_plastic
+            push!(panels, (log10.(max.(sn.epl ./ Esc, 1e-3)), "log10 ε̇pl*", :viridis, nothing))
+        end
+        np  = length(panels)
+        asp = (xk[end] - xk[1]) / (zk[end] - zk[1])
+        wid = 1800
+        fig = Figure(size = (wid, np * round(Int, wid / asp * 0.9) + 120), fontsize = 18)
+        Label(fig[0, 1:2], @sprintf("%s   step %d   t* = %.5f  (%.1f Myr)   M = %.3f   q* = %.2f",
+              basename(normpath(dir)), s, ts_, ts_ * Myr, M[s+1], q_top[s+1]), fontsize = 20)
+        for (i, (F, lab, cmap, cr)) in enumerate(panels)
+            ax = Axis(fig[i, 1], aspect = DataAspect(), ylabel = "z [km]",
+                      xlabel = i == np ? "x [km]" : "", xticklabelsvisible = i == np)
+            hm = cr === nothing ? heatmap!(ax, xk, zk, F, colormap = cmap) :
+                                  heatmap!(ax, xk, zk, F, colormap = cmap, colorrange = cr)
+            contour!(ax, xk, zk, Tn, levels = collect(S.T_levels), color = (:black, 0.6), linewidth = 0.7)
+            Colorbar(fig[i, 2], hm, label = lab)
+        end
+        save(joinpath(out, @sprintf("Snapshot_%05d.png", s)), fig, px_per_unit = S.px_per_unit)
+        @info "snapshot $s"
+    end
+
+    # --- timeseries.dat (ThermalConvection.jl format) -------------------------
+    nx, nz = g.nvx - 1, g.nvz - 1
+    open(joinpath(out, "timeseries.dat"), "w") do io
+        @printf(io, "# MDOODZ  name=%s  Ra=%.1f  Q=%.1f  heating=internal  rheology=%s  grid=%dx%d  aspect=%.1f\n",
+                basename(normpath(dir)), Ra, S.Q, S.rheology, nx, nz, g.Lx / g.Lz)
+        println(io, "# step time dt q_top q_bot Vrms Vrms_surf mobility plateness T_mean eta_min eta_max stokes_it n_fact")
+        for i in 1:nstep
+            s  = i - 1
+            si = haskey(its, s) ? string(its[s]) : (s == 0 ? "0" : "NaN")
+            sf = haskey(fac, s) ? string(fac[s]) : (s == 0 ? "0" : "NaN")
+            @printf(io, "%d %.10e %.6e %.10e %.10e %.10e %.10e %.6e %.6e %.10e %.4e %.4e %s %s\n",
+                    i, t[i], dt[i], q_top[i], q_bot[i], Vrms[i], Vsurf[i], M[i], Pl[i], Tm[i],
+                    ηmin[i], ηmax[i], si, sf)
+        end
+    end
+    @info "wrote $(joinpath(out, "timeseries.dat")) ($nstep steps)"
+
+    # --- time-series plot -----------------------------------------------------
+    fig = Figure(size = (1400, 1100), fontsize = 18)
+    axq = Axis(fig[1, 1], ylabel = "q*_top")
+    axv = Axis(fig[2, 1], ylabel = "Vrms*", yscale = log10)
+    axm = Axis(fig[3, 1], ylabel = "M", yscale = log10)
+    axt = Axis(fig[4, 1], ylabel = "<T>*", xlabel = @sprintf("t*   (t* = 1 ↔ %.0f Myr)", Myr))
+    linkxaxes!(axq, axv, axm, axt)
+    pos(x) = max.(x, 1e-6)
+    lines!(axq, t, q_top, label = "MDOODZ"); hlines!(axq, [S.Q], color = :gray, linestyle = :dash)
+    lines!(axv, t, pos(Vrms))
+    lines!(axm, t, pos(M)); hlines!(axm, [0.1], color = :gray, linestyle = :dash)
+    lines!(axt, t, Tm)
+    for (lab, file) in S.compare
+        isfile(file) || (@warn "comparison file not found: $file"; continue)
+        d = readdlm(file, comments = true)
+        lines!(axq, d[:, 2], d[:, 4], label = lab)
+        lines!(axv, d[:, 2], pos(d[:, 6]))
+        lines!(axm, d[:, 2], pos(d[:, 8]))
+        lines!(axt, d[:, 2], d[:, 10])
+    end
+    axislegend(axq, position = :rt)
+    Label(fig[0, 1], basename(normpath(dir)), fontsize = 20)
+    save(joinpath(out, "TimeSeries.png"), fig, px_per_unit = S.px_per_unit)
+    @info "wrote $(joinpath(out, "TimeSeries.png"))"
+end
+
+main(ARGS)
