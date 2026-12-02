@@ -65,19 +65,26 @@ lin_abs_mom  = 1e-10
 lin_rel_mom  = 1e-10
 
 /**** NON-LINEAR SOLVER ****/
-/ run_IH_ref.jl: Newton, rtol 1e-5; CitcomCU: damped Picard, 3 % velocity misfit. Here relative 1e-3
-/ (relative to the residual at the start of each step); absolute values above the linear-solver floor
-/ (Fp ~1e-11 after a solve, Nov 27 test without plasticity)
-Newton            = 1
-Picard2Newton     = 1
+/ Picard without line search, at most 10 iterations per step (tests T1-T5, 2026-12-02, 768 x 96, 50 steps):
+/  - Newton (with line search) stagnates in every step with yielding: the line search finds no decrease,
+/    sets alpha = 0 and the velocity of the previous step is kept (11-13 of 50 steps frozen).
+/  - Picard converges only linearly (2-3 % per iteration after the first one); 50 iterations reach ~0.2 %,
+/    1 iteration ~1.3 % of the force scale (step-1 residual 1.8e-2).
+/  - Results vs 50 iterations at equal t*: 10 its: q* within 1-2 %, Vrms* within 3-5 % (up to 20 % only
+/    in the final runaway of the initial overturn) at 1/4 of the cost; 2 its: q* 10 %, Vrms* 40-55 % low.
+/ Residuals are RMS of the diagonally scaled residual (grid dependent). nonlin_abs_mom = 1e-4 (~0.5 % of
+/ the force scale at 768 x 96) lets calm steps stop early; otherwise nit_max ends the step.
+/ Converged reference instead (StagFDTools: Newton, rtol 1e-5): not reachable with MDOODZ here (Newton blocked).
+Newton            = 0
+Picard2Newton     = 0
 Picard2Newton_tol = 1e-1
 max_its_Pic       = 10
-line_search       = 1
+line_search       = 0
 line_search_min   = 0.1
 let_res_grow      = 0
-nit_max           = 30
+nit_max           = 10
 rel_tol_KSP       = 1e-4
-nonlin_abs_mom    = 1e-10
+nonlin_abs_mom    = 1e-4
 nonlin_rel_mom    = 1e-3
 nonlin_abs_div    = 1e-9
 nonlin_rel_div    = 1e-3
