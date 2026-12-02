@@ -14,7 +14,7 @@ const cm_y = y*100.
 @views function main()
 
     # Set the path to your files
-    path ="/home/fuchs/MDOODZ/ThermalConvection2D/ISO_Ra1e5/"
+    path ="/home/fuchs/MDOODZ_runs/T6/"
 
     # File numbers
     file_start = 0

@@ -171,7 +171,7 @@ function main(args)
         xk, zk = gs.xc ./ 1e3, gs.zc ./ 1e3
         Tn = (sn.T .- S.T_s) ./ S.ΔT
         panels = Any[(Tn, "T*", :lajolla, (0.0, max(1.0, maximum(Tn)))),
-                     (log10.(sn.η ./ S.η0), "log10 η/η0", :turbo, nothing),
+                     (log10.(sn.η ./ S.η0), "log10 η/η0", :roma, nothing),
                      (log10.(max.(sn.eII ./ Esc, 1e-3)), "log10 ε̇II*", :viridis, nothing)]
         if S.plot_plastic
             push!(panels, (log10.(max.(sn.epl ./ Esc, 1e-3)), "log10 ε̇pl*", :viridis, nothing))
