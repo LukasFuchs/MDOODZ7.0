@@ -28,9 +28,14 @@ V   = 1.0e-10
 T   = 1.0e3
 
 /**** SPACE ****/
-/ 512 x 64 cells as run_IH_ref.jl (NZ = 64); 768 x 96: Nx = 769, Nz = 97
-Nx      = 513
-Nz      = 65
+/ Uniform grid only. CitcomCU refines the top/bottom 10 % (dz = 0.0091 D) and has dz = 0.019 D inside.
+/ Default 768 x 96: square cells, dx = dz = 0.0104 D (30.1 km), lid resolution 1.14x coarser than CitcomCU,
+/   same grid as run_IH_ref.jl with NZ=96; 2.25x the cells of 512 x 64.
+/ Alternatives:  512 x 64  : Nx = 513,  Nz = 65   (dx = dz = 0.0156 D, as run_IH_ref.jl default)
+/                512 x 110 : Nx = 513,  Nz = 111  (dz = 0.0091 D as CitcomCU's lid, cell aspect dx/dz = 1.7)
+/                1024 x 128: Nx = 1025, Nz = 129  (dx = dz = 0.0078 D, finer than CitcomCU's lid, 4x the cells)
+Nx      = 769
+Nz      = 97
 xmin    = 0.0
 zmin    = -2.89e6
 xmax    = 2.312e7
@@ -51,7 +56,7 @@ RK          = 4
 
 /**** LINEAR SOLVER ****/
 noisy        = 0
-penalty      = 1e6
+penalty      = 1e7        / 1e6 was at the limit of the PH iterations with yielding (Nov 27 tests)
 lin_solver   = 2
 diag_scaling = 0
 lin_abs_div  = 1e-10
@@ -60,7 +65,9 @@ lin_abs_mom  = 1e-10
 lin_rel_mom  = 1e-10
 
 /**** NON-LINEAR SOLVER ****/
-/ run_IH_ref.jl: Newton, rtol 1e-5, max. 30 iterations
+/ run_IH_ref.jl: Newton, rtol 1e-5; CitcomCU: damped Picard, 3 % velocity misfit. Here relative 1e-3
+/ (relative to the residual at the start of each step); absolute values above the linear-solver floor
+/ (Fp ~1e-11 after a solve, Nov 27 test without plasticity)
 Newton            = 1
 Picard2Newton     = 1
 Picard2Newton_tol = 1e-1
@@ -70,13 +77,16 @@ line_search_min   = 0.1
 let_res_grow      = 0
 nit_max           = 30
 rel_tol_KSP       = 1e-4
-nonlin_abs_mom    = 1e-12
-nonlin_rel_mom    = 1e-5
-nonlin_abs_div    = 1e-12
-nonlin_rel_div    = 1e-5
+nonlin_abs_mom    = 1e-10
+nonlin_rel_mom    = 1e-3
+nonlin_abs_div    = 1e-9
+nonlin_rel_div    = 1e-3
 
 /**** VISCOSITY CUT-OFF ****/
-/ eta(T* = 0) = 1.0021e5 eta0 = 1.018e28 Pa.s -> no upper clip; lower bound set by eta_vp
+/ eta(T* = 0) = 1.0021e5 eta0 = 1.018e28 Pa.s -> no upper clip.
+/ Lower bound: soft viscoplastic floor eta_vp = 1e-2 eta0 (eta ~ sigma_y/2edot + eta_vp, as run_IH_ref.jl) instead of
+/ CitcomCU's hard clip visc_min = 1e-2 (differs by at most a factor 2 near the floor); kept for nonlinear convergence.
+/ CitcomCU-like hard clip instead: eta_vp = 0, min_eta = 1.01583e21 (min_eta clips the effective viscosity).
 min_eta      = 1e20
 max_eta      = 1e29
 
