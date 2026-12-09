@@ -58,8 +58,10 @@ const settings = (
 const yr = 365.25*24*3600
 
 # ------------------------------- helpers ------------------------------------ #
-outfiles(dir) = sort(filter(f -> occursin(r"^Output\d{5}\.gzip\.h5$", f), readdir(dir)))
-stepof(f)     = parse(Int, f[7:11])
+# MDOODZ writes Output%05d.gzip.h5: five digits, six from step 100000 on -> sort by step,
+# not by name (lexically Output100000 < Output99800)
+stepof(f)     = parse(Int, match(r"^Output(\d+)\.gzip\.h5$", f)[1])
+outfiles(dir) = sort(filter(f -> occursin(r"^Output\d{5,}\.gzip\.h5$", f), readdir(dir)), by = stepof)
 
 function read_grid(file)
     h5open(file, "r") do h
@@ -213,7 +215,7 @@ function main(args)
             si = haskey(its, s) ? string(its[s]) : (s == 0 ? "0" : "NaN")
             sf = haskey(fac, s) ? string(fac[s]) : (s == 0 ? "0" : "NaN")
             @printf(io, "%d %.10e %.6e %.10e %.10e %.10e %.10e %.6e %.6e %.10e %.4e %.4e %s %s\n",
-                    i, t[i], dt[i], q_top[i], q_bot[i], Vrms[i], Vsurf[i], M[i], Pl[i], Tm[i],
+                    s, t[i], dt[i], q_top[i], q_bot[i], Vrms[i], Vsurf[i], M[i], Pl[i], Tm[i],
                     ηmin[i], ηmax[i], si, sf)
         end
     end
