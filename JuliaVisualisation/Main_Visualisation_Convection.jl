@@ -1,11 +1,18 @@
 # ============================================================================ #
 # Visualisation of MDOODZ thermal-convection runs (e.g. ThermalConvection2D_Ref)
 #
-#   julia --project=JuliaVisualisation JuliaVisualisation/Main_Visualisation_Convection.jl [RUN_DIR] [FIRST LAST STEP]
+#   julia --project=JuliaVisualisation JuliaVisualisation/Main_Visualisation_Convection.jl \
+#         [RUN_DIR] [FIRST LAST STEP] [--modeldir DIR [--name RUN]]
 #
 # RUN_DIR      folder with Output*.gzip.h5 (and the screen log <SET>.log, optional);
 #              default: settings below
 # FIRST LAST STEP  output steps for the snapshots (default: all Output files)
+# --modeldir DIR   also export the comparison data to DIR/MDOODZ/RUN/ (model folder
+#              of ThermalConvection.jl, e.g. models/03_IH_ref; it must exist):
+#              timeseries.dat, the input .txt (+ .txt.orig), run_info.txt (from the
+#              mdoodz_run run folder, if found) and info.txt (host, date, commit of
+#              this script, source folder, step/time range, scales used)
+# --name RUN   run name in DIR/MDOODZ/ (default: name of RUN_DIR)
 #
 # Everything is nondimensional (as CitcomCU / ThermalConvection.jl):
 #   t* = t κ/D²,  q* = q D/(k ΔT),  V* = V D/κ,  T* = (T - T_s)/ΔT,
@@ -121,10 +128,86 @@ function read_snapshot(file, g)
     end
 end
 
+# --- comparison data for ThermalConvection.jl: DIR/MDOODZ/<run>/ ------------ #
+function gitdesc(path)
+    try
+        c = readchomp(`git -C $path rev-parse --short HEAD`)
+        isempty(readchomp(`git -C $path status --porcelain --untracked-files=no`)) ? c : c * "-dirty"
+    catch
+        "unknown"
+    end
+end
+
+# run folder of mdoodz_run (inputs, run_info.txt): RUN_DIR itself (no data folder) or
+# $MDOODZMODDIR/<same name> (RUN_DIR = $MDOODZ_DATADIR/<name>)
+function run_folder(dir)
+    isfile(joinpath(dir, "run_info.txt")) && return dir
+    md = get(ENV, "MDOODZMODDIR", "")
+    dd = get(ENV, "MDOODZ_DATADIR", "")
+    (isempty(md) || isempty(dd) || !isdir(dd)) && return nothing
+    rel = relpath(realpath(dir), realpath(dd))
+    startswith(rel, "..") && return nothing
+    cand = joinpath(md, rel)
+    isfile(joinpath(cand, "run_info.txt")) ? cand : nothing
+end
+
+function export_comparison(dir, out, modeldir, name, S; t, steps, nfiles)
+    isdir(modeldir) || error("--modeldir: model folder $modeldir does not exist")
+    rd = joinpath(modeldir, "MDOODZ", name); mkpath(rd)
+    cp(joinpath(out, "timeseries.dat"), joinpath(rd, "timeseries.dat"), force = true)
+    rf = run_folder(dir)
+    src = rf === nothing ? dir : rf
+    copied = String[]
+    # input files = .txt / .txt.orig with MDOODZ keys (not copy_info.txt etc.)
+    isinput(f) = (endswith(f, ".txt") || endswith(f, ".txt.orig")) &&
+                 any(l -> occursin(r"^\s*writer_step\s*=", l), eachline(joinpath(src, f)))
+    for f in readdir(src)
+        if f == "run_info.txt" || isinput(f)
+            cp(joinpath(src, f), joinpath(rd, f), force = true); chmod(joinpath(rd, f), 0o644); push!(copied, f)
+        end
+    end
+    isempty(filter(f -> endswith(f, ".txt") && f != "run_info.txt", copied)) &&
+        @warn "no input .txt found in $src"
+    open(joinpath(rd, "info.txt"), "w") do io
+        println(io, "code:       MDOODZ")
+        println(io, "run:        $name")
+        println(io, "host:       $(gethostname())")
+        println(io, "date:       $(Libc.strftime("%Y-%m-%d %H:%M:%S", time()))")
+        println(io, "script:     JuliaVisualisation/Main_Visualisation_Convection.jl, MDOODZ commit $(gitdesc(@__DIR__))")
+        println(io, "source:     $(abspath(dir))  ($nfiles Output files)")
+        println(io, "run folder: $(rf === nothing ? "not found" : abspath(rf))")
+        println(io, "files:      timeseries.dat $(join(copied, " "))")
+        @printf(io, "steps:      %d ... %d\n", steps[1], steps[end])
+        @printf(io, "time:       t* = %.6e ... %.6e\n", t[1], t[end])
+        @printf(io, "scales:     ΔT = %g K, T_s = %g K, κ = %g m²/s, k = %g W/m/K, η0 = %g Pa s\n",
+                S.ΔT, S.T_s, S.κ, S.k, S.η0)
+    end
+    @info "comparison data: $rd ($(join(["timeseries.dat"; copied; "info.txt"], ", ")))"
+end
+
 # ------------------------------- main --------------------------------------- #
-function main(args)
+function main(argv)
     S   = settings
+    # options --modeldir DIR, --name RUN; the rest are positional arguments
+    args = String[]; modeldir = nothing; name = nothing
+    k = 1
+    while k <= length(argv)
+        a = argv[k]
+        if a in ("--modeldir", "--name")
+            k < length(argv) || error("$a needs a value")
+            a == "--modeldir" ? (modeldir = argv[k+1]) : (name = argv[k+1])
+            k += 2
+        elseif startswith(a, "--")
+            error("unknown option $a (options: --modeldir DIR, --name RUN)")
+        else
+            push!(args, a); k += 1
+        end
+    end
+    length(args) in (0, 1, 4) || error("arguments: [RUN_DIR] [FIRST LAST STEP] [--modeldir DIR [--name RUN]]")
     dir = length(args) >= 1 ? args[1] : S.run_dir
+    isdir(dir) || error("$dir not found")
+    name = name === nothing ? basename(realpath(dir)) : name   # realpath: RUN/data -> RUN
+    modeldir === nothing || isdir(modeldir) || error("--modeldir: model folder $modeldir does not exist")
     files = outfiles(dir)
     isempty(files) && error("no Output*.gzip.h5 in $dir")
     steps = stepof.(files)
@@ -207,8 +290,8 @@ function main(args)
     # --- timeseries.dat (ThermalConvection.jl format) -------------------------
     nx, nz = g.nvx - 1, g.nvz - 1
     open(joinpath(out, "timeseries.dat"), "w") do io
-        @printf(io, "# MDOODZ  name=%s  Ra=%.1f  Q=%.1f  heating=internal  rheology=%s  grid=%dx%d  aspect=%.1f\n",
-                basename(normpath(dir)), Ra, S.Q, S.rheology, nx, nz, g.Lx / g.Lz)
+        @printf(io, "# MDOODZ  code=MDOODZ  model=%s  Ra=%.1f  Q=%.1f  heating=internal  rheology=%s  grid=%dx%d  aspect=%.1f\n",
+                name, Ra, S.Q, S.rheology, nx, nz, g.Lx / g.Lz)
         println(io, "# step time dt q_top q_bot Vrms Vrms_surf mobility plateness T_mean eta_min eta_max stokes_it n_fact")
         for i in 1:nstep
             s  = i - 1
@@ -220,6 +303,8 @@ function main(args)
         end
     end
     @info "wrote $(joinpath(out, "timeseries.dat")) ($nstep steps)"
+    modeldir === nothing ||
+        export_comparison(dir, out, modeldir, name, S; t = t, steps = (0, nstep - 1), nfiles = length(files))
 
     # --- time-series plot -----------------------------------------------------
     # fixed axis sizes (resize_to_layout!), so the panels always span the full width
